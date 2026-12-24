@@ -14,8 +14,8 @@ LOG_DIR="${LOG_DIR:-./logs}"
 export VLLM_BASE_URL="${VLLM_BASE_URL:-http://localhost:${PORT}/v1}"
 export VLLM_API_KEY="${VLLM_API_KEY:-local}"
 
-# KV pool ~950k tokens/DP replica at max_model_len=262144 (~3.62x); 6 keeps
-# ~3 concurrent full-window histories per replica after DP load-balance.
+# KV pool ~1.267M tokens at max_model_len=262144 (~4.83x); 5 keeps
+# concurrency*max_model_len ~= 1.3M <= ~1.2x pool.
 inspect eval inspect_evals/mrcr \
   --model "vllm/${MODEL}" \
   --epochs "$EPOCHS" \
@@ -23,7 +23,7 @@ inspect eval inspect_evals/mrcr \
   --reasoning-effort max \
   -T max_model_len=262144 \
   -T 'gen_kwargs={"temperature": 1.0, "top_p": 0.95}' \
-  --max-connections "${MAX_CONNECTIONS:-6}" \
+  --max-connections "${MAX_CONNECTIONS:-5}" \
   -M client_timeout=7200 \
   --log-dir "$LOG_DIR" \
   "$@"

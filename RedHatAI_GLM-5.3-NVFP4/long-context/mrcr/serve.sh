@@ -12,11 +12,11 @@ set -euo pipefail
 MODEL="${MODEL:-RedHatAI/GLM-5.3-NVFP4}"
 MODEL_PATH="${MODEL_PATH:-$MODEL}"
 PORT="${PORT:-8000}"
-TP="${TP:-2}"   # user request: TP=2 × DP=2 on four B200s
-DP="${DP:-2}"
+TP="${TP:-4}"   # user request: TP=4 on GPUs 0-3
+DP="${DP:-1}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-262144}"
 
-# SymmMem / FlashInfer-MNNVL hang on non-contiguous CUDA_VISIBLE_DEVICES (TP×DP):
+# SymmMem / FlashInfer-MNNVL disabled (carried over from the TP=2×DP=2 run):
 # disable custom all-reduce, ShardQ DirectCP, and fused allreduce+RMS (which
 # lazily builds an MNNVL FlashInfer workspace even when
 # VLLM_ALLREDUCE_USE_FLASHINFER=0). Companion envs in local_orchestrator.sh.

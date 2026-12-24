@@ -1,25 +1,23 @@
 #!/usr/bin/env bash
 # Local glue: venvs, GPUs, serve, eval, tear down.
-# User request: DP=2 TP=2 on CUDA_VISIBLE_DEVICES=2,3,6,7.
+# User request: TP=4 on CUDA_VISIBLE_DEVICES=0,1,2,3.
 set -euo pipefail
 
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-2,3,6,7}"
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0,1,2,3}"
 export PORT="${PORT:-8000}"
-export TP="${TP:-2}"
-export DP="${DP:-2}"
-# Weights live under /data/imarkov/hub (readable). Do not export HF_HUB_OFFLINE to the client.
+export TP="${TP:-4}"
+export DP="${DP:-1}"
+# Weights are in the default HF cache (~/.cache/huggingface/hub). Do not export HF_HUB_OFFLINE to the client.
 export VLLM_ENGINE_READY_TIMEOUT_S="${VLLM_ENGINE_READY_TIMEOUT_S:-3600}"
-# TP×DP on non-contiguous CUDA_VISIBLE_DEVICES: SymmMem / FlashInfer-MNNVL
-# hang in multicast rendezvous (IMEX/FABRIC not permitted). Force NCCL for
-# standalone AR; force trtllm for the eager fused allreduce+RMS path (GLM
-# always calls it; auto picks mnnvl and never returns).
+# Keep SymmMem / FlashInfer-MNNVL disabled (carried over from the TP=2×DP=2 run):
+# force NCCL for standalone AR and trtllm for the eager fused allreduce+RMS path.
 export VLLM_ALLREDUCE_USE_SYMM_MEM="${VLLM_ALLREDUCE_USE_SYMM_MEM:-0}"
 export VLLM_ALLREDUCE_USE_FLASHINFER="${VLLM_ALLREDUCE_USE_FLASHINFER:-0}"
 export VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC="${VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC:-0}"
 export VLLM_FLASHINFER_ALLREDUCE_BACKEND="${VLLM_FLASHINFER_ALLREDUCE_BACKEND:-trtllm}"
 mkdir -p logs
 
-setsid bash -c 'source ~/.venvs/vllm/bin/activate && export HF_HUB_CACHE="${HF_HUB_CACHE:-/data/imarkov/hub}" HF_HOME="${HF_HOME:-$HF_HUB_CACHE}" HF_HUB_OFFLINE=1 VLLM_ALLREDUCE_USE_SYMM_MEM="${VLLM_ALLREDUCE_USE_SYMM_MEM:-0}" VLLM_ALLREDUCE_USE_FLASHINFER="${VLLM_ALLREDUCE_USE_FLASHINFER:-0}" VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC="${VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC:-0}" VLLM_FLASHINFER_ALLREDUCE_BACKEND="${VLLM_FLASHINFER_ALLREDUCE_BACKEND:-trtllm}" PYTHONUNBUFFERED=1 && exec ./serve.sh' > logs/serve.log 2>&1 &
+setsid bash -c 'source ~/.venvs/vllm/bin/activate && export HF_HUB_OFFLINE=1 VLLM_ALLREDUCE_USE_SYMM_MEM="${VLLM_ALLREDUCE_USE_SYMM_MEM:-0}" VLLM_ALLREDUCE_USE_FLASHINFER="${VLLM_ALLREDUCE_USE_FLASHINFER:-0}" VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC="${VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC:-0}" VLLM_FLASHINFER_ALLREDUCE_BACKEND="${VLLM_FLASHINFER_ALLREDUCE_BACKEND:-trtllm}" PYTHONUNBUFFERED=1 && exec ./serve.sh' > logs/serve.log 2>&1 &
 SERVE_PID=$!
 SERVE_PGID=$(ps -o pgid= -p "$SERVE_PID" | tr -d ' ')
 
@@ -47,8 +45,7 @@ until curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null; do
   sleep 10
 done
 
-# Client keeps the default HF cache so openai/mrcr resolves; model weights are
-# symlinked into ~/.cache/huggingface/hub from /data/imarkov/hub.
+# Client keeps the default HF cache so openai/mrcr resolves; model weights are already there too.
 unset HF_HUB_CACHE HF_HOME HF_HUB_OFFLINE
 unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
 source ~/.venvs/inspect/bin/activate

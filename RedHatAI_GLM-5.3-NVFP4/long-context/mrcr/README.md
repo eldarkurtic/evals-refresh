@@ -7,7 +7,7 @@
 | Exec tier | `none` — no Docker, no sandbox, no tools |
 | vLLM recipe | no page at recipes.vllm.ai for this HF id; model card https://huggingface.co/RedHatAI/GLM-5.3-NVFP4. Closest base recipe: https://recipes.vllm.ai/zai-org/GLM-5.3 |
 
-Native checkpoint window is 1M; this dir serves `max_model_len=262144` (DSA indexer warm-up OOM at 1M; AGENTS.md §9), so samples longer than that are dropped and the number is not comparable to a full-1M figure. Thinking is always on at `reasoning_effort=max`. Sampling: temperature 1.0, top_p 0.95 (base `zai-org/GLM-5.3` `generation_config.json`; the RedHatAI file lists temperature only). Speculative decoding left off. Topology: TP=2 × DP=2 on four B200s (user request; card example uses TP=4). On non-contiguous `CUDA_VISIBLE_DEVICES`, SymmMem / FlashInfer-MNNVL hangs at startup; this dir disables those paths (see `serve.sh` / `local_orchestrator.sh`).
+Native checkpoint window is 1M; this dir serves `max_model_len=262144` (DSA indexer warm-up OOM at 1M; AGENTS.md §9), so samples longer than that are dropped and the number is not comparable to a full-1M figure. Thinking is always on at `reasoning_effort=max`. Sampling: temperature 1.0, top_p 0.95 (both the base `zai-org/GLM-5.3` and the RedHatAI `generation_config.json` set these). Speculative decoding left off. Topology: TP=4 on four B200s (user request; the card example uses TP=4), `CUDA_VISIBLE_DEVICES=0,1,2,3`. SymmMem / FlashInfer-MNNVL all-reduce paths are disabled (carried over from the earlier TP=2×DP=2 run; see `serve.sh` / `local_orchestrator.sh`). The HF cache's `refs/main` points at an incomplete snapshot of this checkpoint (config/tokenizer only), so the server was started with `MODEL_PATH=<full snapshot 809b7c43...>`; serving the Hub id under `HF_HUB_OFFLINE=1` fails with "Cannot find any model weights".
 
 ## Files
 
@@ -41,6 +41,8 @@ pip install -r client_requirements.txt          # or:
 
 Pre-download the weights into `HF_HUB_CACHE` and export `HF_HUB_OFFLINE=1` for the server only so DP
 workers do not hit Hub rate limits. Export `HF_TOKEN` in your shell if needed (never in the repo).
+If the cache's `refs/main` for the checkpoint points at an incomplete snapshot (config/tokenizer only), serve the
+full snapshot directly: `MODEL_PATH=<hub>/models--RedHatAI--GLM-5.3-NVFP4/snapshots/809b7c4392db9868f799434498378edccb688f93 ./local_orchestrator.sh`.
 
 ### Run the eval
 
@@ -51,111 +53,110 @@ inspect view --log-dir ./logs
 ```
 
 ## Results
-
 With model generation config:
-
-`temperature=1.0, top_p=0.95, reasoning_effort=max, gen_kwargs={temperature:1.0, top_p:0.95}, max_model_len=262144, max_connections=6, client_timeout=7200, epochs=1` (serving: TP=2 × DP=2, `--kv-cache-dtype fp8_e4m3`, `--reasoning-parser glm45`, `--chat-template-content-format string`, `--disable-custom-all-reduce`, `--attention-config.sparse_mla_shard_q=false`, `--compilation-config.pass_config.fuse_allreduce_rms=false`; env `VLLM_ALLREDUCE_USE_SYMM_MEM=0`, `VLLM_ALLREDUCE_USE_FLASHINFER=0`, `VLLM_FLASHINFER_ALLREDUCE_BACKEND=trtllm`)
+`temperature=1.0, top_p=0.95, reasoning_effort=max, gen_kwargs={temperature:1.0, top_p:0.95}, max_model_len=262144, max_connections=5, client_timeout=7200, epochs=1` (serving: TP=4 DP=1, `--kv-cache-dtype fp8_e4m3`, `--reasoning-parser glm45`, `--chat-template-content-format string`, `--disable-custom-all-reduce`, `--attention-config.sparse_mla_shard_q=false`, `--compilation-config.pass_config.fuse_allreduce_rms=false`; env `VLLM_ALLREDUCE_USE_SYMM_MEM=0`, `VLLM_ALLREDUCE_USE_FLASHINFER=0`, `VLLM_FLASHINFER_ALLREDUCE_BACKEND=trtllm`)
 
 the following scores and token stats are obtained:
 
 | metric | value |
 |---|---|
-| mrcr_2needle (pass@1) | 0.983 (600 of 600) |
-| mrcr_2needle stderr | 0.00459 |
-| mrcr_2needle auc | 97.64 |
-| mrcr_4needle (pass@1) | 0.955 (599 of 599) |
-| mrcr_4needle stderr | 0.00792 |
-| mrcr_4needle auc | 94.09 |
-| mrcr_8needle (pass@1) | 0.825 (599 of 599) |
-| mrcr_8needle stderr | 0.0147 |
-| mrcr_8needle auc | 78.36 |
+| mrcr_2needle (pass@1) | 0.989 (600 of 600) |
+| mrcr_2needle stderr | 0.00339 |
+| mrcr_2needle auc | 98.58 |
+| mrcr_4needle (pass@1) | 0.972 (599 of 599) |
+| mrcr_4needle stderr | 0.00623 |
+| mrcr_4needle auc | 96.03 |
+| mrcr_8needle (pass@1) | 0.859 (599 of 599) |
+| mrcr_8needle stderr | 0.0134 |
+| mrcr_8needle auc | 80.74 |
 | samples | 1798 (600 / 599 / 599 after filtering 200 / 201 / 201 of 800 per needle count that exceeded `max_model_len=262144`) |
-| truncated (stop_reason=max_tokens) | 16 |
+| truncated (stop_reason=max_tokens) | 11 |
 | sample errors | 0 |
 
 | tokens / sample | input | output | reasoning |
 |---|---|---|---|
-| mean | 64,089 | 2,200 | 1,821 |
-| median | 32,656 | 1,114 | 712 |
+| mean | 64,089 | 1,713 | 1,332 |
+| median | 32,656 | 1,001 | 626 |
 | max | 261,468 | 131,072 | 131,072 |
+| p99 | — | 16,384 | — |
 
-Reasoning is parsed into a separate content part for every sample (1798/1798). KV pool was ~950,272 tokens per DP replica (~3.62× at full window).
+Reasoning is parsed into a separate content part for every sample (1798/1798). KV pool was ~1,267,008 tokens (~4.83× at full window). 11 truncated samples hit the output cap (max 131,072 output tokens); p99 output (16,384) is far below it.
 
 MRCR writes a plain-text metrics summary beside the `.eval` log. Full `.txt` contents:
 
 ```
-mrcr_2needle 0.9827293567187085
-mrcr_2needle_auc 97.63931381580227
-mrcr_2needle_overall 0.9827293567187085
-mrcr_2needle_mean 0.9827293567187085
-mrcr_2needle_stderr 0.004590688466736246
+mrcr_2needle 0.9890399407963634
+mrcr_2needle_auc 98.57739361394367
+mrcr_2needle_overall 0.9890399407963634
+mrcr_2needle_mean 0.9890399407963634
+mrcr_2needle_stderr 0.0033941103538586547
 mrcr_2needle_count_gt_64k_le_128k 99.0
-mrcr_2needle_gt_64k_le_128k 0.9824291383081712
-mrcr_2needle_stderr_gt_64k_le_128k 0.011607884932877515
+mrcr_2needle_gt_64k_le_128k 0.983640609194134
+mrcr_2needle_stderr_gt_64k_le_128k 0.011559418445207999
 mrcr_2needle_count_gt_32k_le_64k 98.0
-mrcr_2needle_gt_32k_le_64k 0.956515726456871
-mrcr_2needle_stderr_gt_32k_le_64k 0.018026703645444328
+mrcr_2needle_gt_32k_le_64k 0.9804053100090205
+mrcr_2needle_stderr_gt_32k_le_64k 0.011409076351854683
 mrcr_2needle_count_gt_16k_le_32k 101.0
-mrcr_2needle_gt_16k_le_32k 0.9968143365006892
-mrcr_2needle_stderr_gt_16k_le_32k 0.0017605259451585712
+mrcr_2needle_gt_16k_le_32k 0.9952875980340278
+mrcr_2needle_stderr_gt_16k_le_32k 0.0032021230973028046
 mrcr_2needle_count_gt_0_le_8k 103.0
-mrcr_2needle_gt_0_le_8k 0.9939656222834374
-mrcr_2needle_stderr_gt_0_le_8k 0.0055188131816749555
+mrcr_2needle_gt_0_le_8k 0.9892996833394628
+mrcr_2needle_stderr_gt_0_le_8k 0.006537462919963956
 mrcr_2needle_count_gt_8k_le_16k 98.0
-mrcr_2needle_gt_8k_le_16k 0.9962858287558171
-mrcr_2needle_stderr_gt_8k_le_16k 0.0034768470339128182
+mrcr_2needle_gt_8k_le_16k 0.9987460717464667
+mrcr_2needle_stderr_gt_8k_le_16k 0.0005810639871912143
 mrcr_2needle_count_gt_128k_le_256k 101.0
-mrcr_2needle_gt_128k_le_256k 0.9697610875852383
-mrcr_2needle_stderr_gt_128k_le_256k 0.015970864598098426
-mrcr_4needle 0.9546883772026183
-mrcr_4needle_auc 94.0919559739282
-mrcr_4needle_overall 0.9546883772026183
-mrcr_4needle_mean 0.9546883772026183
-mrcr_4needle_stderr 0.007917604972191922
+mrcr_2needle_gt_128k_le_256k 0.9867801383184108
+mrcr_2needle_stderr_gt_128k_le_256k 0.010083125893015781
+mrcr_4needle 0.9716194359906863
+mrcr_4needle_auc 96.02846970551643
+mrcr_4needle_overall 0.9716194359906863
+mrcr_4needle_mean 0.9716194359906863
+mrcr_4needle_stderr 0.00622605284163557
 mrcr_4needle_count_gt_32k_le_64k 101.0
-mrcr_4needle_gt_32k_le_64k 0.9237692361020101
-mrcr_4needle_stderr_gt_32k_le_64k 0.025787104840896337
+mrcr_4needle_gt_32k_le_64k 0.9700330327135941
+mrcr_4needle_stderr_gt_32k_le_64k 0.01673850102192355
 mrcr_4needle_count_gt_0_le_8k 105.0
-mrcr_4needle_gt_0_le_8k 0.9927723705378046
-mrcr_4needle_stderr_gt_0_le_8k 0.004643699323672526
+mrcr_4needle_gt_0_le_8k 0.9842184197514426
+mrcr_4needle_stderr_gt_0_le_8k 0.0103365076804307
 mrcr_4needle_count_gt_128k_le_256k 99.0
-mrcr_4needle_gt_128k_le_256k 0.9094887501068453
-mrcr_4needle_stderr_gt_128k_le_256k 0.02718183817894204
+mrcr_4needle_gt_128k_le_256k 0.9316480066749286
+mrcr_4needle_stderr_gt_128k_le_256k 0.023710410280279072
 mrcr_4needle_count_gt_64k_le_128k 100.0
-mrcr_4needle_gt_64k_le_128k 0.9550103938750988
-mrcr_4needle_stderr_gt_64k_le_128k 0.019622273527820165
+mrcr_4needle_gt_64k_le_128k 0.9625541721930665
+mrcr_4needle_stderr_gt_64k_le_128k 0.018162898536624485
 mrcr_4needle_count_gt_8k_le_16k 98.0
-mrcr_4needle_gt_8k_le_16k 0.9637015963544352
-mrcr_4needle_stderr_gt_8k_le_16k 0.017177881919005048
+mrcr_4needle_gt_8k_le_16k 0.994186224991034
+mrcr_4needle_stderr_gt_8k_le_16k 0.0033339398256652126
 mrcr_4needle_count_gt_16k_le_32k 96.0
-mrcr_4needle_gt_16k_le_32k 0.9826392093830588
-mrcr_4needle_stderr_gt_16k_le_32k 0.011394687009468293
-mrcr_8needle 0.8253625537415211
-mrcr_8needle_auc 78.36424836452372
-mrcr_8needle_overall 0.8253625537415211
-mrcr_8needle_mean 0.8253625537415211
-mrcr_8needle_stderr 0.01470687703496692
+mrcr_4needle_gt_16k_le_32k 0.9871349151166742
+mrcr_4needle_stderr_gt_16k_le_32k 0.009403885210265972
+mrcr_8needle 0.8592585425171717
+mrcr_8needle_auc 80.73745683444687
+mrcr_8needle_overall 0.8592585425171717
+mrcr_8needle_mean 0.8592585425171717
+mrcr_8needle_stderr 0.013367378280857009
 mrcr_8needle_count_gt_128k_le_256k 99.0
-mrcr_8needle_gt_128k_le_256k 0.6630473084563205
-mrcr_8needle_stderr_gt_128k_le_256k 0.0453387458821857
+mrcr_8needle_gt_128k_le_256k 0.6943591275306293
+mrcr_8needle_stderr_gt_128k_le_256k 0.04385003964588825
 mrcr_8needle_count_gt_16k_le_32k 98.0
-mrcr_8needle_gt_16k_le_32k 0.8484611930730651
-mrcr_8needle_stderr_gt_16k_le_32k 0.034701750887099654
+mrcr_8needle_gt_16k_le_32k 0.8994607493166404
+mrcr_8needle_stderr_gt_16k_le_32k 0.028590838389854337
 mrcr_8needle_count_gt_0_le_8k 107.0
-mrcr_8needle_gt_0_le_8k 0.9277824500283621
-mrcr_8needle_stderr_gt_0_le_8k 0.023389600395233186
+mrcr_8needle_gt_0_le_8k 0.9581613960280486
+mrcr_8needle_stderr_gt_0_le_8k 0.017422770809075654
 mrcr_8needle_count_gt_8k_le_16k 95.0
-mrcr_8needle_gt_8k_le_16k 0.8735189232231034
-mrcr_8needle_stderr_gt_8k_le_16k 0.03198281582780342
+mrcr_8needle_gt_8k_le_16k 0.9180482635092478
+mrcr_8needle_stderr_gt_8k_le_16k 0.025741280791239683
 mrcr_8needle_count_gt_32k_le_64k 99.0
-mrcr_8needle_gt_32k_le_64k 0.8222744218532757
-mrcr_8needle_stderr_gt_32k_le_64k 0.03616409115980458
+mrcr_8needle_gt_32k_le_64k 0.8762751495401058
+mrcr_8needle_stderr_gt_32k_le_64k 0.030576532240287432
 mrcr_8needle_count_gt_64k_le_128k 101.0
-mrcr_8needle_gt_64k_le_128k 0.811278233763675
-mrcr_8needle_stderr_gt_64k_le_128k 0.037275100478657466
+mrcr_8needle_gt_64k_le_128k 0.8051293633304206
+mrcr_8needle_stderr_gt_64k_le_128k 0.03801970357042378
 ```
 
-Serving was `TP=2 DP=2` on four B200s (~950k KV tokens per replica at 262144; `--max-connections 6`). Wall time about 6h12m of eval after server start + exact-tokenizer filtering.
+Serving was `TP=4 DP=1` on four B200s (~1.267M KV tokens; `--max-connections 5`). Wall time about 3h of eval after server start + exact-tokenizer filtering.
 
 ## Patches for upstream
 
